@@ -1,0 +1,65 @@
+name: Import photos
+
+# Downloads photos from links into a folder of this repository, so the website can then fetch them
+# by their raw.githubusercontent.com address. Run it from the Actions tab (or the API) with:
+#   urls:   one image link per line (or separated by spaces)
+#   folder: where to put them, for example photos/imsouane
+
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: "Image links, one per line"
+        required: true
+      folder:
+        description: "Folder, for example photos/imsouane"
+        required: true
+        default: "photos/inbox"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: import-photos
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download
+        env:
+          URLS: ${{ inputs.urls }}
+          FOLDER: ${{ inputs.folder }}
+        run: |
+          case "$FOLDER" in photos/*) ;; *) echo "Folder must be under photos/"; exit 1;; esac
+          case "$FOLDER" in *..*) echo "Bad folder"; exit 1;; esac
+          mkdir -p "$FOLDER"
+          n=0
+          for url in $URLS; do
+            case "$url" in https://*) ;; *) echo "skip $url"; continue;; esac
+            tmp=$(mktemp)
+            if ! curl -fsSL --max-time 60 --max-filesize 31457280 -A "Mozilla/5.0" -o "$tmp" "$url"; then echo "FAILED $url"; continue; fi
+            type=$(file -b --mime-type "$tmp")
+            case "$type" in
+              image/jpeg) ext=jpg;; image/png) ext=png;; image/webp) ext=webp;;
+              *) echo "not an image ($type): $url"; rm -f "$tmp"; continue;;
+            esac
+            name="$(sha1sum "$tmp" | cut -c1-12).$ext"
+            mv "$tmp" "$FOLDER/$name"
+            echo "OK $FOLDER/$name <- $url"
+            n=$((n+1))
+          done
+          echo "imported=$n"
+      - name: Commit
+        env:
+          FOLDER: ${{ inputs.folder }}
+        run: |
+          git config user.name "harmony-photo-import"
+          git config user.email "actions@users.noreply.github.com"
+          git add -- "$FOLDER"
+          git diff --cached --quiet && { echo "Nothing new"; exit 0; }
+          git commit -m "Import photos into $FOLDER"
+          git push
